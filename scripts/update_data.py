@@ -273,12 +273,14 @@ def update_v200(session, info: dict) -> None:
 # 4. Screener sector / industry (incremental)
 # ----------------------------------------------------------------------------
 
+
 def scrape_company(session, symbol: str):
     """Returns (status, data). status: ok | not_found | no_sector | error"""
 
     last_status = "not_found"
 
     for suffix in ("consolidated/", ""):
+
         url = SCREENER_COMPANY_URL.format(
             symbol=quote(symbol, safe=""),
             suffix=suffix,
@@ -286,7 +288,8 @@ def scrape_company(session, symbol: str):
 
         try:
             response = session.get(url, timeout=(15, 45))
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            log(f"Screener request error for {symbol}: {exc}")
             return "error", None
 
         if response.status_code == 404:
@@ -294,64 +297,143 @@ def scrape_company(session, symbol: str):
             continue
 
         if response.status_code != 200:
+            log(
+                f"Screener HTTP {response.status_code} "
+                f"for {symbol}: {response.url}"
+            )
             return "error", None
 
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser",
-            parse_only=SoupStrainer("a"),
-        )
+        # Parse the complete HTML.
+        soup = BeautifulSoup(response.text, "html.parser")
 
-        # Screener explicitly labels the industry breadcrumbs.
-        broad = soup.select_one(
-            'a[title="Broad Industry"][href^="/market/"]'
-        )
-        industry = soup.select_one(
-            'a[title="Industry"][href^="/market/"]'
-        )
+        broad_industry = ""
+        industry_name = ""
 
-        broad_industry = clean(broad.get_text(" ")) if broad else ""
-        industry_name = clean(industry.get_text(" ")) if industry else ""
+        # Inspect market breadcrumb links.
+        for a in soup.find_all("a", href=True):
+
+            href = a.get("href", "")
+            title = clean(a.get("title", "")).lower()
+            name = clean(a.get_text(" ", strip=True))
+
+            if not href.startswith("/market/"):
+                continue
+
+            if title == "broad industry":
+                broad_industry = name
+
+            elif title == "industry":
+                industry_name = name
 
         if broad_industry and industry_name:
+
             return "ok", {
                 "Broad Industry": broad_industry,
                 "Industry": industry_name,
             }
 
+        # Useful diagnostic when expected breadcrumbs are missing.
+        market_links = [
+            {
+                "title": clean(a.get("title", "")),
+                "text": clean(a.get_text(" ", strip=True)),
+                "href": a.get("href", "")
+            }
+            for a in soup.find_all("a", href=True)
+            if a.get("href", "").startswith("/market/")
+        ]
+
+        log(
+            f"Screener breadcrumbs missing for {symbol}. "
+            f"URL: {response.url} | "
+            f"Market links found: {len(market_links)} | "
+            f"Links: {market_links[:6]}"
+        )
+
         last_status = "no_sector"
 
     return last_status, None
+
+# def build_queue(symbols, companies, now):
+#     due = []
+
+#     for symbol in symbols:
+#         record = companies.get(symbol)
+
+#         if record is None:
+#             due.append((0, symbol))            # never fetched
+#             continue
+
+#         try:
+#             age = now - parse_iso(record.get("checked_at", ""))
+#         except ValueError:
+#             due.append((1, symbol))
+#             continue
+
+#         status = record.get("status")
+
+#         if status == "ok":
+#             if age >= timedelta(days=REFRESH_OK_DAYS):
+#                 due.append((3, symbol))        # periodic refresh
+#         elif status == "error":
+#             if age >= timedelta(hours=RETRY_ERROR_HOURS):
+#                 due.append((1, symbol))        # retry failures
+#         else:
+#             if age >= timedelta(days=RETRY_MISSING_DAYS):
+#                 due.append((2, symbol))        # not found / no sector, rarely retry
+
+#     due.sort()
+#     return [symbol for _, symbol in due]
+
 
 def build_queue(symbols, companies, now):
     due = []
 
     for symbol in symbols:
+
         record = companies.get(symbol)
 
         if record is None:
-            due.append((0, symbol))            # never fetched
-            continue
-
-        try:
-            age = now - parse_iso(record.get("checked_at", ""))
-        except ValueError:
-            due.append((1, symbol))
+            due.append((0, symbol))
             continue
 
         status = record.get("status")
 
+        # Force refresh records from the old JSON format.
         if status == "ok":
+
+            has_new_schema = (
+                bool(record.get("Broad Industry")) and
+                bool(record.get("Industry"))
+            )
+
+            if not has_new_schema:
+                due.append((0, symbol))
+                continue
+
+        try:
+            age = now - parse_iso(record.get("checked_at", ""))
+        except (ValueError, TypeError):
+            due.append((1, symbol))
+            continue
+
+        if status == "ok":
+
             if age >= timedelta(days=REFRESH_OK_DAYS):
-                due.append((3, symbol))        # periodic refresh
+                due.append((3, symbol))
+
         elif status == "error":
+
             if age >= timedelta(hours=RETRY_ERROR_HOURS):
-                due.append((1, symbol))        # retry failures
+                due.append((1, symbol))
+
         else:
+
             if age >= timedelta(days=RETRY_MISSING_DAYS):
-                due.append((2, symbol))        # not found / no sector, rarely retry
+                due.append((2, symbol))
 
     due.sort()
+
     return [symbol for _, symbol in due]
 
 
