@@ -272,12 +272,17 @@ def update_v200(session, info: dict) -> None:
 # ----------------------------------------------------------------------------
 # 4. Screener sector / industry (incremental)
 # ----------------------------------------------------------------------------
+
 def scrape_company(session, symbol: str):
     """Returns (status, data). status: ok | not_found | no_sector | error"""
+
     last_status = "not_found"
 
     for suffix in ("consolidated/", ""):
-        url = SCREENER_COMPANY_URL.format(symbol=quote(symbol, safe=""), suffix=suffix)
+        url = SCREENER_COMPANY_URL.format(
+            symbol=quote(symbol, safe=""),
+            suffix=suffix,
+        )
 
         try:
             response = session.get(url, timeout=(15, 45))
@@ -291,17 +296,32 @@ def scrape_company(session, symbol: str):
         if response.status_code != 200:
             return "error", None
 
-        soup = BeautifulSoup(response.text, "html.parser", parse_only=SoupStrainer("a"))
-        links = [clean(a.get_text(" ")) for a in soup.select('a[href^="/market/"]')]
-        links = [text for text in links if text]
+        soup = BeautifulSoup(
+            response.text,
+            "html.parser",
+            parse_only=SoupStrainer("a"),
+        )
 
-        if len(links) >= 4:
-            return "ok", dict(zip(SECTOR_KEYS, links[:4]))
+        # Screener explicitly labels the industry breadcrumbs.
+        broad = soup.select_one(
+            'a[title="Broad Industry"][href^="/market/"]'
+        )
+        industry = soup.select_one(
+            'a[title="Industry"][href^="/market/"]'
+        )
+
+        broad_industry = clean(broad.get_text(" ")) if broad else ""
+        industry_name = clean(industry.get_text(" ")) if industry else ""
+
+        if broad_industry and industry_name:
+            return "ok", {
+                "Broad Industry": broad_industry,
+                "Industry": industry_name,
+            }
 
         last_status = "no_sector"
 
     return last_status, None
-
 
 def build_queue(symbols, companies, now):
     due = []
