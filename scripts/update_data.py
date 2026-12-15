@@ -63,7 +63,8 @@ UA = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-SECTOR_KEYS = ("broad_sector", "sector", "broad_industry", "industry")
+# SECTOR_KEYS = ("broad_sector", "sector", "broad_industry", "industry")
+SECTOR_KEYS = ("Broad Industry", "Industry")
 
 
 # ----------------------------------------------------------------------------
