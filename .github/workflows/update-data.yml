@@ -1,0 +1,75 @@
+name: Update market data
+
+on:
+  schedule:
+    # 23:47 UTC = 05:17 IST every day (off the busy top-of-hour slot)
+    - cron: "47 23 * * *"
+  workflow_dispatch:
+    inputs:
+      scrape_budget_min:
+        description: "Max minutes to spend scraping Screener sector pages"
+        required: false
+        default: "90"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-market-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore previous data
+        run: |
+          mkdir -p out
+          if git fetch --depth=1 origin data; then
+            git archive FETCH_HEAD | tar -x -C out
+            echo "Restored previous data:"
+            ls -la out
+          else
+            echo "No data branch yet - first run."
+          fi
+
+      - name: Fetch data
+        id: fetch
+        continue-on-error: true
+        env:
+          SCRAPE_BUDGET_MIN: ${{ github.event.inputs.scrape_budget_min || '90' }}
+        run: python scripts/update_data.py
+
+      - name: Publish to data branch
+        if: always() && hashFiles('out/meta.json') != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd out
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Data update $(date -u +%Y-%m-%dT%H:%MZ)"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push -f origin data
+
+      - name: Fail the run if any dataset failed
+        if: steps.fetch.outcome == 'failure'
+        run: |
+          echo "At least one dataset failed - see the 'Fetch data' step and out/meta.json"
+          exit 1
